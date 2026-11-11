@@ -12,10 +12,10 @@ index bac9a6e..6e28327 100644
          return false;
      }
 diff --git a/src/ControlStream.c b/src/ControlStream.c
-index 2dfb898..0445973 100644
+index 9be23b5..c403271 100644
 --- a/src/ControlStream.c
 +++ b/src/ControlStream.c
-@@ -388,13 +388,12 @@ static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame)
+@@ -403,13 +403,12 @@ static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame)
  
      if (isReferenceFrameInvalidationEnabled()) {
          PQUEUED_REFERENCE_FRAME_CONTROL qfit;
@@ -34,7 +34,7 @@ index 2dfb898..0445973 100644
              if (LbqOfferQueueItem(&referenceFrameControlQueue, qfit, &qfit->entry) == LBQ_BOUND_EXCEEDED) {
                  // Too many invalidation tuples, so we need an IDR frame now
                  Limelog("RFI range list reached maximum size limit\n");
-@@ -435,12 +434,11 @@ void connectionReceivedCompleteFrame(uint32_t frameIndex, bool frameIsLTR) {
+@@ -450,12 +449,11 @@ void connectionReceivedCompleteFrame(uint32_t frameIndex, bool frameIsLTR) {
      if (frameIsLTR && IS_SUNSHINE() && isReferenceFrameInvalidationEnabled()) {
          // Queue LTR frame ACK control message
          PQUEUED_REFERENCE_FRAME_CONTROL qfit;
@@ -51,7 +51,7 @@ index 2dfb898..0445973 100644
              if (LbqOfferQueueItem(&referenceFrameControlQueue, qfit, &qfit->entry) == LBQ_BOUND_EXCEEDED) {
                  // This shouldn't happen and indicates that something has gone wrong with the queue
                  LC_ASSERT(false);
-@@ -459,7 +457,7 @@ void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus) {
+@@ -474,7 +472,7 @@ void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus) {
      }
  
      // Queue a frame FEC status message. This is best-effort only.
@@ -60,8 +60,8 @@ index 2dfb898..0445973 100644
      if (queuedFecStatus != NULL) {
          queuedFecStatus->fecStatus = *fecStatus;
          if (LbqOfferQueueItem(&frameFecStatusQueue, queuedFecStatus, &queuedFecStatus->entry) == LBQ_BOUND_EXCEEDED) {
-@@ -637,7 +635,7 @@ static bool decryptControlMessageToV1(PNVCTL_ENCRYPTED_PACKET_HEADER encPacket,
-     }
+@@ -688,7 +686,7 @@ static bool decryptControlMessageToV1(uint8_t channelId, PNVCTL_ENCRYPTED_PACKET
+     populateIncomingIv(encPacket->seq, iv, &ivSize, &cipherFlags);
  
      int plaintextLength = encPacket->length - sizeof(encPacket->seq) - AES_GCM_TAG_LENGTH;
 -    *packet = malloc(plaintextLength);
@@ -69,7 +69,16 @@ index 2dfb898..0445973 100644
      if (*packet == NULL) {
          return false;
      }
-@@ -822,7 +820,7 @@ static bool sendMessageTcp(short ptype, short paylen, const void* payload) {
+@@ -742,7 +740,7 @@ static bool decryptJumboControlMessageToV1(uint8_t channelId, PNVCTL_ENCRYPTED_P
+     populateIncomingIv(encPacket->seq, iv, &ivSize, &cipherFlags);
+ 
+     int plaintextLength = (int)(encPacket->length - sizeof(encPacket->seq) - AES_GCM_TAG_LENGTH);
+-    *packet = malloc(plaintextLength);
++    *packet = (PNVCTL_ENET_PACKET_HEADER_V1)malloc(plaintextLength);
+     if (*packet == NULL) {
+         return false;
+     }
+@@ -967,7 +965,7 @@ static bool sendMessageTcp(short ptype, short paylen, const void* payload) {
  
      LC_ASSERT(AppVersionQuad[0] < 5);
  
@@ -78,7 +87,7 @@ index 2dfb898..0445973 100644
      if (packet == NULL) {
          return false;
      }
-@@ -1034,7 +1032,7 @@ static void queueAsyncCallback(PNVCTL_ENET_PACKET_HEADER_V1 ctlHdr, int packetLe
+@@ -1209,7 +1207,7 @@ static void queueAsyncCallback(PNVCTL_ENET_PACKET_HEADER_V1 ctlHdr, int packetLe
  
      LC_ASSERT(needsAsyncCallback(ctlHdr->type));
  
@@ -87,7 +96,7 @@ index 2dfb898..0445973 100644
      if (!queuedCb) {
          return;
      }
-@@ -1446,7 +1444,7 @@ static void lossStatsThreadFunc(void* context) {
+@@ -1646,7 +1644,7 @@ static void lossStatsThreadFunc(void* context) {
          // Sunshine should use the newer codepath above
          LC_ASSERT(!IS_SUNSHINE());
  
@@ -96,7 +105,7 @@ index 2dfb898..0445973 100644
          if (lossStatsPayload == NULL) {
              Limelog("Loss Stats: malloc() failed\n");
              ListenerCallbacks.connectionTerminated(-1);
-@@ -1537,10 +1535,11 @@ static void requestInvalidateReferenceFrames(uint32_t startFrame, uint32_t endFr
+@@ -1737,10 +1735,11 @@ static void requestInvalidateReferenceFrames(uint32_t startFrame, uint32_t endFr
      LC_ASSERT(startFrame <= endFrame);
      LC_ASSERT(isReferenceFrameInvalidationEnabled());
  
@@ -112,7 +121,7 @@ index 2dfb898..0445973 100644
  
      // Send the reference frame invalidation request and read the response
      if (!sendMessageAndDiscardReply(packetTypes[IDX_INVALIDATE_REF_FRAMES],
-@@ -1560,9 +1559,10 @@ static void requestInvalidateReferenceFrames(uint32_t startFrame, uint32_t endFr
+@@ -1760,9 +1759,10 @@ static void requestInvalidateReferenceFrames(uint32_t startFrame, uint32_t endFr
  static void confirmLongtermReferenceFrame(uint32_t frameIndex) {
      LC_ASSERT(isReferenceFrameInvalidationEnabled());
  
@@ -198,10 +207,10 @@ index 29fdf18..f5c04b7 100644
  
  void fixupMissingCallbacks(PDECODER_RENDERER_CALLBACKS* drCallbacks, PAUDIO_RENDERER_CALLBACKS* arCallbacks,
 diff --git a/src/InputStream.c b/src/InputStream.c
-index 864d1c9..7a70f57 100644
+index be5db9e..cde8aa1 100644
 --- a/src/InputStream.c
 +++ b/src/InputStream.c
-@@ -212,7 +212,7 @@ static PPACKET_HOLDER allocatePacketHolder(int extraLength) {
+@@ -214,7 +214,7 @@ static PPACKET_HOLDER allocatePacketHolder(int extraLength) {
          // but this is on purpose. It allows us assume we have a full holder even
          // if packetLength < sizeof(*holder) and put this allocation into the free
          // list.
@@ -210,7 +219,7 @@ index 864d1c9..7a70f57 100644
      }
  
      // Grab an entry from the free list (if available)
-@@ -228,7 +228,7 @@ static PPACKET_HOLDER allocatePacketHolder(int extraLength) {
+@@ -230,7 +230,7 @@ static PPACKET_HOLDER allocatePacketHolder(int extraLength) {
          LC_ASSERT(err == LBQ_NO_ELEMENT);
  
          // Otherwise we'll have to allocate
@@ -234,10 +243,10 @@ index f219864..cd8af6f 100644
  #define LE32(x) BSWAP32(x)
  #define LE64(x) BSWAP64(x)
 diff --git a/src/PlatformSockets.c b/src/PlatformSockets.c
-index cec96f3..dfd48c7 100644
+index 50a4e4e..d57419a 100644
 --- a/src/PlatformSockets.c
 +++ b/src/PlatformSockets.c
-@@ -534,7 +534,13 @@ SOCKET connectTcpSocket(struct sockaddr_storage* dstaddr, SOCKADDR_LEN addrlen,
+@@ -535,7 +535,13 @@ SOCKET connectTcpSocket(struct sockaddr_storage* dstaddr, SOCKADDR_LEN addrlen,
          SetLastSocketError(ETIMEDOUT);
          return INVALID_SOCKET;
      }
@@ -330,7 +339,7 @@ index a4e022e..3af4340 100644
                  ret = -4;
                  goto cleanup_packets;
 diff --git a/src/RtspConnection.c b/src/RtspConnection.c
-index e958101..3dc11a2 100644
+index a754843..c5d7a6a 100644
 --- a/src/RtspConnection.c
 +++ b/src/RtspConnection.c
 @@ -30,7 +30,7 @@ static ENetPeer* peer;

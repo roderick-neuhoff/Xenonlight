@@ -28,7 +28,7 @@ publish (`dev kits/` in this folder).
 | Folder | Source |
 |---|---|
 | `XBMC-360` | https://github.com/brentdc-nz/XBMC-360 at `20658be9`, sparse checkout of `libraries/ffmpeg`. FFmpeg 1.2 converted to the SDK's C89 compiler, with Xbox 360 threading. |
-| `moonlight-common-c` | https://github.com/moonlight-stream/moonlight-common-c at `4a95eb35` with submodules, then `git apply ../../patches/moonlight-common-c.patch` (casts and C++-compatible initialisers). |
+| `moonlight-common-c` | https://github.com/moonlight-stream/moonlight-common-c at `e80a786a` with submodules, then `git apply ../../patches/moonlight-common-c.patch` (casts and C++-compatible initialisers). |
 | `mbedtls-2.16.12` | https://github.com/Mbed-TLS/mbedtls/archive/refs/tags/mbedtls-2.16.12.tar.gz. The last release that compiles as C89. |
 | `opus-1.5.2` | https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz |
 

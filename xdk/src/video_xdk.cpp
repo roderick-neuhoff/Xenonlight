@@ -569,10 +569,8 @@ static void free_resources(void)
     D3DDevice *d;
     int i, k;
 
-    vlog("video: freeing the decoder\n");
-    close_h264(&codec_ctx);
-    if (dec_frame)
-        avcodec_free_frame(&dec_frame);
+    /* The decoder itself stays open for the next stream (see video_setup). */
+    vlog("video: freeing the frame buffers\n");
     free(pkt_buf);
     pkt_buf = NULL;
     for (i = 0; i < FRAME_SLOTS; i++) {
@@ -638,8 +636,19 @@ static int video_setup(int format, int width, int height, int fps, void *ctx, in
     chroma_h = (height + 1) / 2;
 
     vlog("video: setup %dx%d, format 0x%x, vmx flags %d\n", width, height, format, ff_xbox_vmx_flags);
-    codec_ctx = open_h264(width, height, DECODE_THREADS, options.fast_decode);
-    dec_frame = avcodec_alloc_frame();
+    /* One decoder for the whole session: closing it (joining its slice threads
+     * and freeing the H.264 state) crashed on BadAvatar consoles (issue #1).
+     * Each stream starts with an IDR frame, and the decoder reinitialises
+     * itself when the resolution changes. */
+    if (codec_ctx == NULL) {
+        codec_ctx = open_h264(width, height, DECODE_THREADS, options.fast_decode);
+    } else {
+        avcodec_flush_buffers(codec_ctx);
+        codec_ctx->skip_loop_filter = options.fast_decode ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
+        vlog("video: reusing the decoder\n");
+    }
+    if (dec_frame == NULL)
+        dec_frame = avcodec_alloc_frame();
     if (codec_ctx == NULL || dec_frame == NULL) {
         vlog("video: couldn't open the decoder\n");
         free_resources();
@@ -705,7 +714,12 @@ static void video_cleanup(void)
     vlog("video: stream ended: %u received, %u decoded, %u shown, %u dropped, %u errors\n",
          stats.received, stats.decoded, stats.rendered, stats.dropped, stats.decode_errors);
     capture_finish();
+    if (codec_ctx) {
+        vlog("video: flushing the decoder\n");
+        avcodec_flush_buffers(codec_ctx);
+    }
     free_resources();
+    vlog("video: cleanup done\n");
 }
 
 static int video_submit(PDECODE_UNIT du)

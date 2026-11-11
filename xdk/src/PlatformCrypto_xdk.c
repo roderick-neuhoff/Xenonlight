@@ -80,6 +80,89 @@ static bool cbc_crypt(PPLT_CRYPTO_CONTEXT ctx, mbedtls_operation_t op, int flags
     return true;
 }
 
+/* Replay windows, as upstream: one per sequence-number space (RTSP, control
+ * stream channels...), each remembering the last REPLAY_WINDOW_SIZE GCM
+ * messages that authenticated. CBC (audio) is never checked. */
+static bool is_replayed(PPLT_CRYPTO_CONTEXT ctx, int algorithm, int flags,
+                        unsigned char windowIndex, unsigned int seq)
+{
+    PREPLAY_WINDOW w;
+    uint32_t diff, offset;
+
+    if (algorithm == ALGORITHM_AES_CBC || (flags & CIPHER_FLAG_NO_REPLAY_CHECK))
+        return false;
+    if (windowIndex >= ctx->replayWindowCount) {
+        LC_ASSERT(false);
+        return true;
+    }
+    w = &ctx->replayWindows[windowIndex];
+    if (!w->decryptedAuthedMessage)
+        return false;
+
+    diff = seq - w->lastDecryptedAuthedSeqNum;
+    if (diff > 0 && diff < 0x80000000)
+        return false;                   /* newer than anything seen */
+    if (diff == 0)
+        return true;                    /* the newest one again */
+    offset = w->lastDecryptedAuthedSeqNum - seq;
+    if (offset >= REPLAY_WINDOW_SIZE)
+        return true;                    /* too old to tell */
+    return (w->replayWindow[offset / 64] & ((uint64_t)1 << (offset % 64))) != 0;
+}
+
+static void shift_window(PREPLAY_WINDOW w, uint32_t shift)
+{
+    int wordShift, bitShift, i;
+
+    if (shift >= REPLAY_WINDOW_SIZE) {
+        memset(w->replayWindow, 0, sizeof(w->replayWindow));
+        w->replayWindow[0] = 1;
+        return;
+    }
+    wordShift = (int)(shift / 64);
+    bitShift = (int)(shift % 64);
+    for (i = REPLAY_WINDOW_WORDS - 1; i >= 0; i--) {
+        uint64_t val = 0;
+        if (i >= wordShift) {
+            val = w->replayWindow[i - wordShift] << bitShift;
+            if (bitShift > 0 && i > wordShift)
+                val |= w->replayWindow[i - wordShift - 1] >> (64 - bitShift);
+        }
+        w->replayWindow[i] = val;
+    }
+    w->replayWindow[0] |= 1;
+}
+
+static void record_authed(PPLT_CRYPTO_CONTEXT ctx, int flags, unsigned char windowIndex, unsigned int seq)
+{
+    PREPLAY_WINDOW w;
+    uint32_t diff, offset;
+
+    if (flags & CIPHER_FLAG_NO_REPLAY_CHECK)
+        return;
+    if (windowIndex >= ctx->replayWindowCount) {
+        LC_ASSERT(false);
+        return;
+    }
+    w = &ctx->replayWindows[windowIndex];
+    if (!w->decryptedAuthedMessage) {
+        w->decryptedAuthedMessage = true;
+        w->lastDecryptedAuthedSeqNum = seq;
+        memset(w->replayWindow, 0, sizeof(w->replayWindow));
+        w->replayWindow[0] = 1;
+        return;
+    }
+    diff = seq - w->lastDecryptedAuthedSeqNum;
+    if (diff > 0 && diff < 0x80000000) {
+        shift_window(w, diff);
+        w->lastDecryptedAuthedSeqNum = seq;
+    } else if (diff >= 0x80000000) {
+        offset = w->lastDecryptedAuthedSeqNum - seq;
+        LC_ASSERT(offset < REPLAY_WINDOW_SIZE);
+        w->replayWindow[offset / 64] |= ((uint64_t)1 << (offset % 64));
+    }
+}
+
 static bool gcm_setkey(PPLT_CRYPTO_CONTEXT ctx, unsigned char *key, int keyLength)
 {
     if (!ctx->initialized) {
@@ -113,18 +196,24 @@ bool PltEncryptMessage(PPLT_CRYPTO_CONTEXT ctx, int algorithm, int flags,
 }
 
 bool PltDecryptMessage(PPLT_CRYPTO_CONTEXT ctx, int algorithm, int flags,
+                       unsigned char replayWindowIndex,
+                       unsigned int sequenceNumber,
                        unsigned char *key, int keyLength,
                        unsigned char *iv, int ivLength,
                        unsigned char *tag, int tagLength,
                        unsigned char *inputData, int inputDataLength,
                        unsigned char *outputData, int *outputDataLength)
 {
+    if (is_replayed(ctx, algorithm, flags, replayWindowIndex, sequenceNumber))
+        return false;
+
     if (algorithm == ALGORITHM_AES_GCM) {
         if (!gcm_setkey(ctx, key, keyLength))
             return false;
         if (mbedtls_gcm_auth_decrypt(&STATE(ctx)->gcm, inputDataLength, iv, ivLength, NULL, 0,
                                      tag, tagLength, inputData, outputData) != 0)
             return false;
+        record_authed(ctx, flags, replayWindowIndex, sequenceNumber);
         *outputDataLength = inputDataLength;
         return true;
     }
@@ -134,13 +223,14 @@ bool PltDecryptMessage(PPLT_CRYPTO_CONTEXT ctx, int algorithm, int flags,
     return false;
 }
 
-PPLT_CRYPTO_CONTEXT PltCreateCryptoContext(void)
+PPLT_CRYPTO_CONTEXT PltCreateCryptoContext(unsigned char replayWindowCount)
 {
-    PPLT_CRYPTO_CONTEXT ctx = (PPLT_CRYPTO_CONTEXT)calloc(1, sizeof(*ctx));
+    PPLT_CRYPTO_CONTEXT ctx = (PPLT_CRYPTO_CONTEXT)calloc(1, sizeof(*ctx) + replayWindowCount * sizeof(REPLAY_WINDOW));
     struct xdk_crypto *st;
 
     if (ctx == NULL)
         return NULL;
+    ctx->replayWindowCount = replayWindowCount;
     st = (struct xdk_crypto *)calloc(1, sizeof(*st));
     if (st == NULL) {
         free(ctx);

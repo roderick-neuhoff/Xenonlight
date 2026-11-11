@@ -13,7 +13,7 @@
 #include "config.h"
 
 /* Shown in the debug log, so a tester's log says which build it came from. */
-#define XENONLIGHT_VERSION "0.2.1-test1"
+#define XENONLIGHT_VERSION "0.2.1-test2"
 
 #ifdef __cplusplus
 extern "C" {

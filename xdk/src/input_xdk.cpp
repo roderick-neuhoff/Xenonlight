@@ -6,6 +6,9 @@
  * a pad between controller and mouse, confirmed by a short rumble. In mouse
  * mode the left stick moves the pointer, the right stick scrolls, A/B/X are
  * the left/right/middle buttons and LB/RB are back/forward.
+ *
+ * Guide button: the console keeps its own Guide button for the dashboard, so
+ * Back + Start pressed together act as the PC's Guide/Xbox button instead.
  */
 #include "xdk.h"
 
@@ -20,6 +23,11 @@
 #define QUIT_COMBO (BACK_FLAG | PLAY_FLAG | LB_FLAG | RB_FLAG)
 #define OVERLAY_COMBO (BACK_FLAG | LB_FLAG | RB_FLAG | X_FLAG)
 #define SEND_INTERVAL_MS 4
+
+/* Back + Start (without LB/RB) = Guide on the host. */
+#define GUIDE_COMBO    (BACK_FLAG | PLAY_FLAG)
+#define GUIDE_DELAY_MS 250   /* Back + Start held this long = Guide held */
+#define GUIDE_TAP_MS   100   /* a quicker press sends a Guide tap this long */
 
 static int menu_prev;
 static volatile bool stream_active;
@@ -279,12 +287,73 @@ static void keyboard_send(void)
     }
 }
 
+/* ------------------------------------------------------------ guide combo */
+
+/*
+ * Back + Start together become the host's Guide button. The two buttons are
+ * held back from the host for the first GUIDE_DELAY_MS, so pressing on to
+ * the quit combo (adding LB + RB) never sends Guide; after that, Guide is
+ * held for as long as Back + Start are. A quicker press of the two sends a
+ * short Guide tap. Back and Start stay hidden from the host until both are
+ * released, so letting go of them one at a time doesn't press either.
+ */
+enum { GUIDE_IDLE, GUIDE_PENDING, GUIDE_HELD, GUIDE_RELEASING };
+
+struct guide_pad {
+    int state;
+    DWORD since;      /* when Back + Start went down */
+    DWORD tap_until;  /* end of a Guide tap, 0 if none */
+};
+
+/* Returns the buttons to send to the host. */
+static int guide_filter(struct guide_pad *g, int buttons, DWORD now)
+{
+    bool both = (buttons & GUIDE_COMBO) == GUIDE_COMBO;
+    bool shoulders = (buttons & (LB_FLAG | RB_FLAG)) != 0;
+
+    switch (g->state) {
+    case GUIDE_IDLE:
+        if (both && !shoulders) {
+            g->state = GUIDE_PENDING;
+            g->since = now;
+        }
+        break;
+    case GUIDE_PENDING:
+        if (shoulders) {
+            g->state = GUIDE_RELEASING;          /* heading for the quit combo */
+        } else if (!both) {
+            g->state = GUIDE_RELEASING;          /* quick press: tap Guide */
+            g->tap_until = (now + GUIDE_TAP_MS) | 1;
+        } else if (now - g->since >= GUIDE_DELAY_MS) {
+            g->state = GUIDE_HELD;
+        }
+        break;
+    case GUIDE_HELD:
+        if (!both)
+            g->state = GUIDE_RELEASING;
+        break;
+    case GUIDE_RELEASING:
+        if (!(buttons & GUIDE_COMBO))
+            g->state = GUIDE_IDLE;
+        break;
+    }
+
+    if (g->tap_until && (int)(now - g->tap_until) >= 0)
+        g->tap_until = 0;
+    if (g->state != GUIDE_IDLE)
+        buttons &= ~GUIDE_COMBO;
+    if (g->state == GUIDE_HELD || g->tap_until)
+        buttons |= SPECIAL_FLAG;
+    return buttons;
+}
+
 /* ------------------------------------------------------------ streaming */
 
 static DWORD WINAPI input_stream_main(LPVOID arg)
 {
     struct pad pads[MAX_PADS], last[MAX_PADS];
     struct mouse_pad mouse[MAX_PADS];
+    struct guide_pad guide[MAX_PADS];
     bool announced[MAX_PADS] = { false }, overlay_held[MAX_PADS] = { false }, any_pad = false;
     DWORD prev = GetTickCount(), started = prev;
     int i;
@@ -296,6 +365,7 @@ static DWORD WINAPI input_stream_main(LPVOID arg)
 
     memset(last, 0, sizeof(last));
     memset(mouse, 0, sizeof(mouse));
+    memset(guide, 0, sizeof(guide));
     while (stream_active) {
         int mask = input_poll(pads);
         DWORD now = GetTickCount();
@@ -313,7 +383,8 @@ static DWORD WINAPI input_stream_main(LPVOID arg)
             if (!announced[i]) {
                 int r = LiSendControllerArrivalEvent((uint8_t)i, (uint16_t)mask, LI_CTYPE_XBOX,
                     A_FLAG | B_FLAG | X_FLAG | Y_FLAG | UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG |
-                    LB_FLAG | RB_FLAG | PLAY_FLAG | BACK_FLAG | LS_CLK_FLAG | RS_CLK_FLAG,
+                    LB_FLAG | RB_FLAG | PLAY_FLAG | BACK_FLAG | LS_CLK_FLAG | RS_CLK_FLAG |
+                    SPECIAL_FLAG,
                     LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE);
                 ilog("input: controller %d found (pads 0x%x), told the host: %d\n", i, mask, r);
                 announced[i] = true;
@@ -345,6 +416,13 @@ static DWORD WINAPI input_stream_main(LPVOID arg)
             if (m->on) {
                 mouse_send(m, p, dt);
                 continue;
+            }
+            {
+                int was = guide[i].state;
+
+                p->buttons = guide_filter(&guide[i], p->buttons, now);
+                if (was != GUIDE_HELD && guide[i].state == GUIDE_HELD)
+                    ilog("input: controller %d: Back + Start held, sending Guide\n", i, 0, 0);
             }
             if (memcmp(p, &last[i], sizeof(*p)) != 0) {
                 send_pad((short)i, (short)mask, p->buttons, p->lt, p->rt, p->lx, p->ly, p->rx, p->ry);

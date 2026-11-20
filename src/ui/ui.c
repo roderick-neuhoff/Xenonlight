@@ -445,7 +445,12 @@ void ui_draw_main(const struct ui_host *host, const struct ui_menu_item *items, 
     rrect(px, y + 320, pw, 84, 16, WITH_ALPHA(C_CARD, 150));
     text(FONT_BOLD, 15, px + 24, y + 350, C_TEXT_DIM, "TIP");
     wrapped(FONT_REGULAR, 15, px + 24, y + 374, pw - 48, 20, C_TEXT_DIM,
+#ifdef _XBOX
+            "Hold Back + Start + LB + RB while streaming to return here. "
+            "Back + Start is the PC's Guide button.");
+#else
             "Hold Back + Start + LB + RB while streaming to return here.");
+#endif
 
     snprintf(ip_label, sizeof(ip_label), "Console %s", console_ip ? console_ip : "");
     footer(hints, 2, ip_label);

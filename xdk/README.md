@@ -58,6 +58,12 @@ main menu; the certificate is saved next to the .xex, so it survives reboots.
 
 Leave a stream with **Back + Start + LB + RB**. The Guide button returns to the dashboard.
 
+**Guide button on the PC:** the console's own Guide button always opens the Xbox 360 guide, so
+press **Back + Start** together instead. Held for a quarter of a second they hold the PC's
+Guide/Xbox button (for Steam Big Picture or the Game Bar) until released; a quick press sends a
+short tap. The game doesn't see Back or Start while they're used this way, and continuing on
+to the quit combo (adding LB + RB) never presses Guide.
+
 **Mouse mode:** hold **Start** (alone) for a second to turn a controller into a mouse; a long
 rumble confirms it, and holding Start again switches back (short rumble). The left stick moves
 the pointer, the right stick scrolls, **A / B / X** are the left / right / middle buttons and

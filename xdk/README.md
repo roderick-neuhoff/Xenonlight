@@ -17,7 +17,8 @@ publish (`dev kits/` in this folder).
 
 ## Requirements
 
-- An RGH/JTAG console with Dashlaunch (unsigned .xex files must be allowed to run).
+- An RGH/JTAG console with Dashlaunch (unsigned .xex files must be allowed to run). BadAvatar
+  consoles run it too, but have crashed when leaving a stream ([#1](../../../issues/1)).
 - The Xbox 360 SDK (21256.3 was used), installed or extracted. `XEDK` points at the folder
   that has `bin\win32`, `include\xbox`, `lib\xbox` and `TechPreview\Jul12Compiler`.
   The build uses the Jul12 compiler because it comes with complete CRT headers.
@@ -39,8 +40,10 @@ python xdk\scripts\build_ffmpeg.py        # avcodec.lib, avutil.lib, pthreads.li
 python xdk\build.py                       # mbedtls, opus, compat, moonlight, app, xex
 ```
 
-Output: `xdk\build\moonlight.xex`. Builds are incremental. To rebuild a library after
-changing a header, delete its folder under `xdk\build`.
+Output: `xdk\build\moonlight.xex`, and `moonlight.map` with the address of every function (see
+[Crash reports](#crash-reports)). Builds are incremental, and a changed header recompiles the
+target that uses it. `build_ffmpeg.py` doesn't notice headers: delete `xdk\build\ffmpeg` after
+changing one of FFmpeg's.
 
 C files shared with the libxenon build are compiled as C++ (`/TP`), because the SDK's C
 compiler only accepts C89. If a change there adds a `void *` conversion C++ rejects, this
@@ -61,8 +64,10 @@ Leave a stream with **Back + Start + LB + RB**. The Guide button returns to the 
 **Guide button on the PC:** the console's own Guide button always opens the Xbox 360 guide, so
 press **Back + Start** together instead. Held for a quarter of a second they hold the PC's
 Guide/Xbox button (for Steam Big Picture or the Game Bar) until released; a quick press sends a
-short tap. The game doesn't see Back or Start while they're used this way, and continuing on
-to the quit combo (adding LB + RB) never presses Guide.
+short tap. This also works in mouse mode. The game doesn't see Back or Start while they're used
+this way, except for a very short press of the first one if you don't press them at the same
+moment. Continuing on to the quit combo (adding LB + RB) within that quarter of a second never
+presses Guide.
 
 **Mouse mode:** hold **Start** (alone) for a second to turn a controller into a mouse; a long
 rumble confirms it, and holding Start again switches back (short rumble). The left stick moves
@@ -129,8 +134,38 @@ vmx selftest: qpel16 put ffff avg ffff, qpel8 put ffff avg ffff, chroma8 1/1, ch
 
 ## Debug log
 
-Log lines are broadcast as UDP datagrams to port 47555 on the local network. On the PC:
+The log goes to `Moonlight\moonlight\log.txt`; the one from the time before is kept as
+`log_prev.txt`. During a stream it has a line like this every two seconds:
+
+```
+stats: 30.0 fps in, 30.0 decoded, 30.0 shown; decode 7.27 ms avg; render 1.66 ms; dropped 0, errors 0; 7.9 Mbps, 0 packets lost, round trip 1 ms
+```
+
+Lines are also broadcast as UDP datagrams to port 47555 on the local network. On the PC:
 
 ```powershell
 python xdk\scripts\log_listener.py xdk\build\console.log
+```
+
+## Crash reports
+
+When the app crashes, it first adds a report to the log: what happened, the registers and the
+addresses of the functions that were running. The next start keeps that log as `crash.txt`
+(until another crash) and says so on the screen. To turn the addresses into function names:
+
+```powershell
+python xdk\scripts\crash_lookup.py crash.txt moonlight.map
+```
+
+The map has to be from the very same build, and the script checks that. Without a second
+argument it uses `xdk\build\moonlight.map`, so keep the map of every build you give to others.
+
+## Tests
+
+`xdk/tests` runs the controller code and the crash logger on a PC against a fake console. In
+Linux or WSL, from the repository's root:
+
+```sh
+g++ -Wall -I xdk/tests/fake -I xdk/deps/moonlight-common-c/src xdk/tests/input_test.cpp -o /tmp/input_test && /tmp/input_test
+g++ -no-pie -fpermissive -w -I xdk/tests/fake xdk/tests/crash_test.cpp -o /tmp/crash_test && /tmp/crash_test
 ```

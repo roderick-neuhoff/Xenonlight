@@ -30,6 +30,8 @@ Get the latest build from [Releases](../../releases):
 
 - **Dashboard version:** copy `default.xex` to a folder on your USB stick or HDD (e.g.
   `Xenonlight\default.xex`) and start it from Aurora's file browser. Requires Dashlaunch (any RGH).
+  It also runs on BadAvatar consoles, but has crashed there when leaving a stream
+  ([#1](../../issues/1)).
 - **XeLL version:** copy `xenon.elf` to the root of a FAT32 USB stick and boot XeLL.
 
 ## Using it
@@ -41,6 +43,7 @@ Get the latest build from [Releases](../../releases):
 4. To leave a stream, hold **Back + Start + LB + RB**.
 5. Dashboard version: hold **Start** for a second to use the controller as a **mouse**
    (left stick moves, right stick scrolls, A/B = left/right click). Hold it again to switch back.
+   **Back + Start** together are the PC's **Guide button** (Steam Big Picture, Game Bar).
 6. **Wake PC**: after pairing, the console remembers the PC's network adapter address. When the
    PC is asleep or off, *Refresh* turns into *Wake PC*, which sends Wake-on-LAN and waits up to a
    minute for it to come up. Wake-on-LAN must be enabled on the PC (BIOS and network adapter),
@@ -52,6 +55,18 @@ Get the latest build from [Releases](../../releases):
 Tips: 720p30 at 5–8 Mbps is the sweet spot. In Sunshine (*Configuration → NVIDIA NVENC*),
 **"Prefer CAVLC over CABAC"** makes decoding cheaper. The stats screen after each stream shows
 the decode time per frame (it needs to stay under 33 ms for 30 FPS).
+
+**If something doesn't work:**
+
+- **The controller works in the menus but not in games:** Sunshine on Windows needs a driver to
+  create a controller on the PC. Install
+  [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases/latest) 1.17 or newer and restart the
+  PC (more in Sunshine's [documentation](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2troubleshooting.html)).
+- **Fewer frames arrive than you chose:** when little changes on the PC's screen, Sunshine sends
+  only about half of them to save bandwidth. In a moving game the number should be right.
+- **Anything else:** open an [issue](../../issues) and attach `log.txt` from the `moonlight`
+  folder next to the .xex (dashboard version). After a crash, attach `crash.txt` instead; the
+  app says so the next time it starts.
 
 ---
 

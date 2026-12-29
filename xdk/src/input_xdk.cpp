@@ -8,7 +8,8 @@
  * the left/right/middle buttons and LB/RB are back/forward.
  *
  * Guide button: the console keeps its own Guide button for the dashboard, so
- * Back + Start pressed together act as the PC's Guide/Xbox button instead.
+ * Back + Start pressed together act as the PC's Guide/Xbox button instead
+ * (in mouse mode too).
  */
 #include "xdk.h"
 
@@ -28,6 +29,8 @@
 #define GUIDE_COMBO    (BACK_FLAG | PLAY_FLAG)
 #define GUIDE_DELAY_MS 250   /* Back + Start held this long = Guide held */
 #define GUIDE_TAP_MS   100   /* a quicker press sends a Guide tap this long */
+
+#define PAD_GONE_MS    1000  /* a controller missing this long is unplugged on the host too */
 
 static int menu_prev;
 static volatile bool stream_active;
@@ -160,6 +163,7 @@ struct mouse_pad {
     bool on;
     bool holding;           /* Start alone is held ... */
     bool toggled;           /* ... and this hold already switched modes */
+    bool hide_start;        /* the Start press that switched back isn't for the game */
     DWORD held_since;
     DWORD rumble_off;       /* end of the confirmation rumble, 0 if none */
     int buttons;            /* pad flags of the mouse buttons currently down */
@@ -236,8 +240,10 @@ static bool mouse_toggle(struct mouse_pad *m, unsigned short pad, int buttons, D
         return false;
     m->toggled = true;
     m->on = !m->on;
-    if (!m->on)
+    if (!m->on) {
         mouse_set_buttons(m, 0);
+        m->hide_start = true;
+    }
     m->fx = m->fy = m->fv = m->fh = 0;
     /* Long buzz for mouse, short one for controller. */
     input_rumble(pad, 0x6000, 0x6000);
@@ -349,23 +355,73 @@ static int guide_filter(struct guide_pad *g, int buttons, DWORD now)
 
 /* ------------------------------------------------------------ streaming */
 
+/* One controller during a stream. */
+struct stream_pad {
+    bool announced;         /* the host has a virtual controller for it */
+    bool missing;           /* it stopped answering ... */
+    DWORD missing_since;    /* ... at this time */
+    bool overlay_held;
+    struct pad sent;        /* the state the host last got */
+    struct mouse_pad mouse;
+    struct guide_pad guide;
+};
+
+/* A controller with nothing pressed but these buttons. */
+static void pad_neutral(struct pad *p, int buttons)
+{
+    memset(p, 0, sizeof(*p));
+    p->present = true;
+    p->buttons = buttons;
+}
+
+/* Tells the host about a controller if its state changed. active: the pads the host knows. */
+static void pad_update(struct stream_pad *s, int i, int active, const struct pad *p)
+{
+    if (memcmp(p, &s->sent, sizeof(*p)) == 0)
+        return;
+    send_pad((short)i, (short)active, p->buttons, p->lt, p->rt, p->lx, p->ly, p->rx, p->ry);
+    s->sent = *p;
+}
+
+/*
+ * The controller stopped answering: an empty battery or a loose cable. The
+ * host would keep its last buttons and sticks held, so let go of everything
+ * at once. If it isn't back within PAD_GONE_MS, unplug the host's virtual
+ * controller as well, so the game notices.
+ */
+static void pad_missing(struct stream_pad *s, int i, int *active, DWORD now)
+{
+    struct pad idle;
+
+    if (!s->missing) {
+        s->missing = true;
+        s->missing_since = now;
+        memset(&s->guide, 0, sizeof(s->guide));
+        mouse_set_buttons(&s->mouse, 0);
+        pad_neutral(&idle, 0);
+        pad_update(s, i, *active, &idle);
+    } else if (now - s->missing_since >= PAD_GONE_MS) {
+        *active &= ~(1 << i);
+        send_pad((short)i, (short)*active, 0, 0, 0, 0, 0, 0, 0);
+        ilog("input: controller %d disconnected (pads 0x%x)\n", i, *active, 0);
+        memset(s, 0, sizeof(*s));   /* it's announced again when it comes back */
+    }
+}
+
 static DWORD WINAPI input_stream_main(LPVOID arg)
 {
-    struct pad pads[MAX_PADS], last[MAX_PADS];
-    struct mouse_pad mouse[MAX_PADS];
-    struct guide_pad guide[MAX_PADS];
-    bool announced[MAX_PADS] = { false }, overlay_held[MAX_PADS] = { false }, any_pad = false;
+    struct pad pads[MAX_PADS];
+    struct stream_pad stream_pads[MAX_PADS];
+    bool any_pad = false;
     DWORD prev = GetTickCount(), started = prev;
-    int i;
+    int i, active = 0;   /* pads the host has a virtual controller for */
     (void)arg;
 
     pad_events = pad_event_failures = 0;
     pad_first_error = 0;
     plat_log("input: stream input started\n");
 
-    memset(last, 0, sizeof(last));
-    memset(mouse, 0, sizeof(mouse));
-    memset(guide, 0, sizeof(guide));
+    memset(stream_pads, 0, sizeof(stream_pads));
     while (stream_active) {
         int mask = input_poll(pads);
         DWORD now = GetTickCount();
@@ -376,18 +432,26 @@ static DWORD WINAPI input_stream_main(LPVOID arg)
             dt = 0.05f;   /* after a stall, don't jump the pointer across the screen */
         for (i = 0; i < MAX_PADS; i++) {
             struct pad *p = &pads[i];
-            struct mouse_pad *m = &mouse[i];
+            struct stream_pad *s = &stream_pads[i];
+            struct mouse_pad *m = &s->mouse;
 
-            if (!p->present)
+            if (!p->present) {
+                if (s->announced)
+                    pad_missing(s, i, &active, now);
                 continue;
-            if (!announced[i]) {
-                int r = LiSendControllerArrivalEvent((uint8_t)i, (uint16_t)mask, LI_CTYPE_XBOX,
+            }
+            s->missing = false;
+            if (!s->announced) {
+                int r;
+
+                active |= 1 << i;
+                r = LiSendControllerArrivalEvent((uint8_t)i, (uint16_t)active, LI_CTYPE_XBOX,
                     A_FLAG | B_FLAG | X_FLAG | Y_FLAG | UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG |
                     LB_FLAG | RB_FLAG | PLAY_FLAG | BACK_FLAG | LS_CLK_FLAG | RS_CLK_FLAG |
                     SPECIAL_FLAG,
                     LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE);
-                ilog("input: controller %d found (pads 0x%x), told the host: %d\n", i, mask, r);
-                announced[i] = true;
+                ilog("input: controller %d found (pads 0x%x), told the host: %d\n", i, active, r);
+                s->announced = true;
             }
             if ((p->buttons & QUIT_COMBO) == QUIT_COMBO) {
                 quit_requested = true;
@@ -395,39 +459,30 @@ static DWORD WINAPI input_stream_main(LPVOID arg)
             }
             /* The game still sees these buttons, as in Moonlight-qt. */
             if ((p->buttons & OVERLAY_COMBO) == OVERLAY_COMBO) {
-                if (!overlay_held[i])
+                if (!s->overlay_held)
                     overlay_toggles++;
-                overlay_held[i] = true;
+                s->overlay_held = true;
             } else {
-                overlay_held[i] = false;
+                s->overlay_held = false;
             }
-            if (mouse_toggle(m, (unsigned short)i, p->buttons, now)) {
+            p->buttons = guide_filter(&s->guide, p->buttons, now);
+            if (mouse_toggle(m, (unsigned short)i, p->buttons, now))
                 ilog(m->on ? "input: controller %d switched to mouse mode (the game gets no controller input "
                              "until Start is held again)\n"
                            : "input: controller %d switched back to controller mode\n", i, 0, 0);
-                if (m->on) {
-                    /* Release everything on the host's virtual pad (Start is still held). */
-                    send_pad((short)i, (short)mask, 0, 0, 0, 0, 0, 0, 0);
-                } else {
-                    /* The host's pad is still neutral; the next change (releasing Start) sends the real state. */
-                    last[i] = *p;
-                }
-            }
             if (m->on) {
                 mouse_send(m, p, dt);
-                continue;
+                /* The game sees an idle controller; only Guide still gets through. */
+                pad_neutral(p, p->buttons & SPECIAL_FLAG);
+            } else if (m->hide_start) {
+                if (p->buttons & PLAY_FLAG)
+                    p->buttons &= ~PLAY_FLAG;
+                else
+                    m->hide_start = false;
             }
-            {
-                int was = guide[i].state;
-
-                p->buttons = guide_filter(&guide[i], p->buttons, now);
-                if (was != GUIDE_HELD && guide[i].state == GUIDE_HELD)
-                    ilog("input: controller %d: Back + Start held, sending Guide\n", i, 0, 0);
-            }
-            if (memcmp(p, &last[i], sizeof(*p)) != 0) {
-                send_pad((short)i, (short)mask, p->buttons, p->lt, p->rt, p->lx, p->ly, p->rx, p->ry);
-                last[i] = *p;
-            }
+            if ((p->buttons & SPECIAL_FLAG) && !(s->sent.buttons & SPECIAL_FLAG))
+                ilog("input: controller %d: Back + Start, sending Guide\n", i, 0, 0);
+            pad_update(s, i, active, p);
         }
         if (!any_pad && GetTickCount() - started > 3000) {
             plat_log("input: no controller found in the first 3 seconds\n");

@@ -25,51 +25,9 @@ static IXAudio2 *xaudio;
 static IXAudio2MasteringVoice *master;
 static IXAudio2SourceVoice *voice;
 static OpusMSDecoder *decoder;
-static int channels;
+static int channels, packet_samples;
 static int16_t pcm[BUFFERS][MAX_FRAME_SAMPLES * MAX_CHANNELS];
 static int next_buffer;
-
-static int audio_init(int config, const POPUS_MULTISTREAM_CONFIGURATION opus, void *ctx, int flags)
-{
-    WAVEFORMATEX wfx;
-    int err;
-    (void)config;
-    (void)ctx;
-    (void)flags;
-
-    if (opus->channelCount != 2 && opus->channelCount != 6)
-        return -1;
-    channels = opus->channelCount;
-    decoder = opus_multistream_decoder_create(opus->sampleRate, opus->channelCount, opus->streams,
-                                              opus->coupledStreams, opus->mapping, &err);
-    if (decoder == NULL)
-        return -1;
-
-    if (xaudio == NULL) {
-        if (FAILED(XAudio2Create(&xaudio, 0, XboxThread5)) ||
-            FAILED(xaudio->CreateMasteringVoice(&master))) {
-            if (xaudio)
-                xaudio->Release();
-            xaudio = NULL;
-            return -1;
-        }
-    }
-
-    ZeroMemory(&wfx, sizeof(wfx));
-    wfx.wFormatTag = WAVE_FORMAT_PCM;
-    wfx.nChannels = (WORD)channels;
-    wfx.nSamplesPerSec = opus->sampleRate;
-    wfx.wBitsPerSample = 16;
-    wfx.nBlockAlign = (WORD)(channels * 2);
-    wfx.nAvgBytesPerSec = opus->sampleRate * channels * 2;
-    if (FAILED(xaudio->CreateSourceVoice(&voice, &wfx))) {
-        voice = NULL;
-        return -1;
-    }
-    voice->Start(0);
-    next_buffer = 0;
-    return 0;
-}
 
 static void audio_cleanup(void)
 {
@@ -84,6 +42,53 @@ static void audio_cleanup(void)
     }
 }
 
+static int audio_init(int config, const POPUS_MULTISTREAM_CONFIGURATION opus, void *ctx, int flags)
+{
+    WAVEFORMATEX wfx;
+    int err;
+    (void)config;
+    (void)ctx;
+    (void)flags;
+
+    if (opus->channelCount != 2 && opus->channelCount != 6)
+        return -1;
+    channels = opus->channelCount;
+    packet_samples = opus->samplesPerFrame;
+    decoder = opus_multistream_decoder_create(opus->sampleRate, opus->channelCount, opus->streams,
+                                              opus->coupledStreams, opus->mapping, &err);
+    if (decoder == NULL)
+        return -1;
+
+    if (xaudio == NULL) {
+        if (FAILED(XAudio2Create(&xaudio, 0, XboxThread5)) ||
+            FAILED(xaudio->CreateMasteringVoice(&master))) {
+            if (xaudio)
+                xaudio->Release();
+            xaudio = NULL;
+            audio_cleanup();
+            return -1;
+        }
+    }
+
+    ZeroMemory(&wfx, sizeof(wfx));
+    wfx.wFormatTag = WAVE_FORMAT_PCM;
+    wfx.nChannels = (WORD)channels;
+    wfx.nSamplesPerSec = opus->sampleRate;
+    wfx.wBitsPerSample = 16;
+    wfx.nBlockAlign = (WORD)(channels * 2);
+    wfx.nAvgBytesPerSec = opus->sampleRate * channels * 2;
+    if (FAILED(xaudio->CreateSourceVoice(&voice, &wfx))) {
+        voice = NULL;
+        audio_cleanup();
+        return -1;
+    }
+    voice->Start(0);
+    next_buffer = 0;
+    return 0;
+}
+
+/* data is NULL for a lost packet: Opus then fills the gap, with exactly as much
+ * audio as it's asked for. */
 static void audio_decode_and_play(char *data, int len)
 {
     XAUDIO2_VOICE_STATE state;
@@ -95,7 +100,8 @@ static void audio_decode_and_play(char *data, int len)
     if (state.BuffersQueued >= MAX_QUEUED)
         return;   /* behind: drop this packet rather than add latency */
 
-    samples = opus_multistream_decode(decoder, (const unsigned char *)data, len, out, MAX_FRAME_SAMPLES, 0);
+    samples = opus_multistream_decode(decoder, (const unsigned char *)data, len, out,
+                                      data ? MAX_FRAME_SAMPLES : packet_samples, 0);
     if (samples <= 0)
         return;
 

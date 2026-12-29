@@ -675,6 +675,9 @@ static int video_setup(int format, int width, int height, int fps, void *ctx, in
 
 static void video_start(void)
 {
+    /* The console dims the screen after a while without controller input, which is
+     * normal while watching something. This also wakes a dimmed screen. */
+    XEnableScreenSaver(FALSE);
     running = true;
     render_thread = CreateThread(NULL, 64 * 1024, render_main, NULL, CREATE_SUSPENDED, NULL);
     if (render_thread) {
@@ -693,6 +696,7 @@ static void video_stop(void)
         CloseHandle(render_thread);
         render_thread = NULL;
     }
+    XEnableScreenSaver(TRUE);
     vlog("video: renderer stopped\n");
 }
 

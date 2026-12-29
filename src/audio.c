@@ -16,7 +16,7 @@
 #define MAX_QUEUED_BYTES (48000 * 4 * 60 / 1000)
 
 static OpusMSDecoder *decoder;
-static int channels;
+static int channels, packet_samples;
 static int16_t pcm[MAX_FRAME_SAMPLES * 2];
 static uint32_t dropped_frames;
 
@@ -32,6 +32,7 @@ static int audio_init(int config, const POPUS_MULTISTREAM_CONFIGURATION opus, vo
         return -1;
     }
     channels = opus->channelCount;
+    packet_samples = opus->samplesPerFrame;
     decoder = opus_multistream_decoder_create(opus->sampleRate, opus->channelCount, opus->streams,
                                               opus->coupledStreams, opus->mapping, &err);
     if (decoder == NULL) {
@@ -50,11 +51,14 @@ static void audio_cleanup(void)
     }
 }
 
+/* data is NULL for a lost packet: Opus then fills the gap, with exactly as much
+ * audio as it's asked for. */
 static void audio_decode_and_play(char *data, int len)
 {
     int samples, bytes, i;
 
-    samples = opus_multistream_decode(decoder, (const unsigned char *)data, len, pcm, MAX_FRAME_SAMPLES, 0);
+    samples = opus_multistream_decode(decoder, (const unsigned char *)data, len, pcm,
+                                      data ? MAX_FRAME_SAMPLES : packet_samples, 0);
     if (samples <= 0)
         return;
 

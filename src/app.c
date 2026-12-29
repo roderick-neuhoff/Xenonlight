@@ -95,6 +95,7 @@ static void *run_task(void *(*fn)(void *), void *arg, void (*draw)(void *ctx, ui
             draw(ctx, plat_now_ms());
             ui_present();
         }
+        plat_log_flush();
         plat_sleep_ms(40);
     }
     plat_thread_join(th);
@@ -683,6 +684,47 @@ static void overlay_end(struct overlay *o)
     cv_free(&o->cv);
 }
 
+/* ------------------------------------------------------------ stream log */
+
+#define STREAM_LOG_MS 2000
+
+struct stream_log {
+    uint32_t last_ms;
+    struct video_stats last;
+    uint32_t last_fec_failed;
+};
+
+static void stream_log_begin(struct stream_log *l)
+{
+    l->last_ms = plat_now_ms();
+    video_get_stats(&l->last);
+    l->last_fec_failed = video_fec_failed();
+}
+
+/* Called from the stream loop: how the last two seconds went. */
+static void stream_log_tick(struct stream_log *l)
+{
+    struct video_stats vs;
+    uint32_t now = plat_now_ms(), dt = now - l->last_ms, fec_failed, decoded, rtt = 0, rtt_var = 0;
+
+    if (dt < STREAM_LOG_MS)
+        return;
+    video_get_stats(&vs);
+    fec_failed = video_fec_failed();
+    LiGetEstimatedRttInfo(&rtt, &rtt_var);
+    decoded = vs.decoded - l->last.decoded;
+    cl_log("stats: %.1f fps in, %.1f decoded, %.1f shown; decode %.2f ms avg; render %.2f ms; dropped %u, errors %u; "
+           "%.1f Mbps, %u packets lost, round trip %u ms\n",
+           (vs.received - l->last.received) * 1000.0 / dt, decoded * 1000.0 / dt,
+           (vs.rendered - l->last.rendered) * 1000.0 / dt,
+           decoded ? (vs.decode_us - l->last.decode_us) / 1000.0 / decoded : 0.0, vs.avg_render_us / 1000.0,
+           vs.dropped - l->last.dropped, vs.decode_errors - l->last.decode_errors,
+           (vs.received_bytes - l->last.received_bytes) * 8.0 / 1000.0 / dt, fec_failed - l->last_fec_failed, rtt);
+    l->last = vs;
+    l->last_fec_failed = fec_failed;
+    l->last_ms = now;
+}
+
 static void stream(int app_id, const char *app_title)
 {
     struct launch_job lj;
@@ -692,6 +734,7 @@ static void stream(int app_id, const char *app_title)
     AUDIO_RENDERER_CALLBACKS ar;
     struct video_options vo;
     struct overlay ov;
+    struct stream_log sl;
     char title[128], msg[200];
 
     memset(&lj, 0, sizeof(lj));
@@ -744,9 +787,11 @@ static void stream(int app_id, const char *app_title)
     cj.ar = &ar;
     cj.ret = -1;
     snprintf(title, sizeof(title), "Connecting to %s", server.hostname[0] ? server.hostname : server.address);
+    plat_log_defer(true);   /* the log mustn't hold up the stream's threads */
     run_task(connect_task, &cj, draw_connecting, title);
 
     if (cj.ret != 0) {
+        plat_log_defer(false);
         ui_suspended = false;
         snprintf(msg, sizeof(msg), "%s\n\nCheck that UDP ports 47998-48010 aren't blocked by the PC's firewall.",
                  stage_text);
@@ -756,11 +801,15 @@ static void stream(int app_id, const char *app_title)
 
     input_stream_start();
     overlay_begin(&ov);
+    stream_log_begin(&sl);
     while (!connection_terminated && !input_quit_requested()) {
         overlay_tick(&ov);
+        stream_log_tick(&sl);
+        plat_log_flush();
         plat_sleep_ms(50);
     }
-    /* Each step of leaving is logged: after a crash, the last line says where. */
+    /* Each step of leaving is logged at once: after a crash, the last line says where. */
+    plat_log_defer(false);
     cl_log("stream: leaving (%s)\n", connection_terminated ? "connection ended" : "quit combo");
     overlay_end(&ov);
     input_stream_stop();

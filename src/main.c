@@ -133,6 +133,15 @@ void plat_log(const char *line)
     (void)line;   /* the UI owns the screen; no console to print to */
 }
 
+void plat_log_defer(bool on)
+{
+    (void)on;
+}
+
+void plat_log_flush(void)
+{
+}
+
 bool plat_benchmark_available(void)
 {
     return false;

@@ -45,8 +45,13 @@ bool plat_has_renderer_choice(void);
 bool plat_has_gpu_filter(void);
 
 /* One line of debug output. The SDK build broadcasts it on the LAN (UDP port
- * 47555, see xdk/scripts/log_listener.py); libxenon drops it. */
+ * 47555, see xdk/scripts/log_listener.py) and appends it to a file; libxenon
+ * drops it. */
 void plat_log(const char *line);
+/* Writing a line to the file takes 10-25 ms, too long for the threads of a
+ * running stream. While deferred, lines wait in memory for plat_log_flush(). */
+void plat_log_defer(bool on);
+void plat_log_flush(void);
 
 /* Decoder benchmark on a recorded stream (SDK build only). The run shows its
  * own progress and result screens. */

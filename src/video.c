@@ -458,8 +458,11 @@ static void decoder_task(void)
             continue;
         }
         while (avcodec_receive_frame(codec_ctx, dec_frame) == 0) {
+            uint32_t dt = (uint32_t)(hw_now_us() - t0);
+
             stats.decoded++;
-            stats.avg_decode_us = (stats.avg_decode_us * 15 + (uint32_t)(hw_now_us() - t0)) / 16;
+            stats.decode_us += dt;
+            stats.avg_decode_us = (stats.avg_decode_us * 15 + dt) / 16;
             if (dec_frame->format != AV_PIX_FMT_YUV420P && dec_frame->format != AV_PIX_FMT_YUVJ420P) {
                 av_frame_unref(dec_frame);
                 stats.decode_errors++;

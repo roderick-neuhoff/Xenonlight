@@ -52,9 +52,16 @@ def run(cmd, cwd=None):
     return r.returncode, r.stdout + r.stderr
 
 
+def newest_header(sources, flags):
+    """When the headers these sources can include (compat, next to them or in an /I folder) last changed."""
+    dirs = {COMPAT_INC} | {os.path.dirname(s) for s in sources}
+    dirs.update(value for option, value in zip(flags, flags[1:]) if option == "/I")
+    return max((os.path.getmtime(h) for d in dirs for h in glob.glob(os.path.join(d, "*.h"))), default=0)
+
+
 def compile_one(job):
-    src, obj, flags = job
-    if os.path.exists(obj) and os.path.getmtime(obj) >= os.path.getmtime(src):
+    src, obj, flags, headers = job
+    if os.path.exists(obj) and os.path.getmtime(obj) >= max(os.path.getmtime(src), headers):
         return src, 0, ""
     rc, out = run([TOOLS["cl"]] + flags + [src, "/Fo" + obj])
     return src, rc, out
@@ -65,14 +72,13 @@ def compile_all(name, sources, flags, base=None):
     Returns the object files, or None if anything failed."""
     obj_dir = os.path.join(OUT, name)
     os.makedirs(obj_dir, exist_ok=True)
+    sources = [s if isinstance(s, tuple) else (s, []) for s in sources]
+    headers = newest_header([src for src, _ in sources], flags)
     jobs, objs = [], []
-    for src in sources:
-        extra = []
-        if isinstance(src, tuple):
-            src, extra = src
+    for src, extra in sources:
         rel = os.path.relpath(src, base or os.path.dirname(src))
         obj = os.path.join(obj_dir, re.sub(r"[\\/:]", "_", os.path.splitext(rel)[0]) + ".obj")
-        jobs.append((src, obj, flags + extra))
+        jobs.append((src, obj, flags + extra, headers))
         objs.append(obj)
 
     failed = []
@@ -242,7 +248,8 @@ def target_app():
     shared = [os.path.join(ROOT, "src", f) for f in
               ("app.c", "config.c", "crypto.c", "http.c", "gamestream.c", "discover.c",
                "ui/canvas.c", "ui/font.c", "ui/ui.c", "ui/image.c")]
-    platform = [os.path.join(SRC, f + ".cpp") for f in ("main_xdk", "gfx_xdk", "audio_xdk", "input_xdk")]
+    platform = [os.path.join(SRC, f + ".cpp") for f in
+                ("main_xdk", "crash_xdk", "gfx_xdk", "audio_xdk", "input_xdk")]
     os.makedirs(os.path.join(OUT, "gen"), exist_ok=True)
     if not generate_shaders():
         return None
@@ -278,9 +285,10 @@ def target_xex():
     with open(rsp, "w") as f:
         f.write("\n".join(f'"{o}"' for o in objs + libs + SDK_LIBS))
     # /STACK also sets the default for threads created with stack size 0,
-    # which is what moonlight-common-c does.
+    # which is what moonlight-common-c does. scripts/crash_lookup.py needs the map
+    # to find the functions in a crash report: keep it with every release.
     rc, out = run([TOOLS["link"], "/nologo", "/OUT:" + exe, "/OPT:REF", "/OPT:ICF", "/STACK:524288",
-                   "@" + rsp])
+                   "/MAP:" + os.path.join(OUT, "moonlight.map"), "@" + rsp])
     if rc != 0:
         print(out)
         return None

@@ -31,7 +31,9 @@ struct video_stats {
     int display_w, display_h;
     int decode_threads;     /* FFmpeg threads actually active */
     int renderer;           /* renderer actually used */
-    uint32_t received_bytes;    /* H.264 data received; wraps, so only use differences */
+    /* These two wrap, so only use differences: */
+    uint32_t received_bytes;    /* H.264 data received */
+    uint32_t decode_us;         /* time spent decoding */
 };
 void video_get_stats(struct video_stats *out);
 

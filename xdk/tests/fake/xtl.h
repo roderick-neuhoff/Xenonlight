@@ -1,6 +1,7 @@
 /*
- * Just enough of the Xbox 360 SDK to run xdk/src/input_xdk.cpp on a PC, for the
- * tests in xdk/tests. Time only moves when the code sleeps.
+ * Just enough of the Xbox 360 SDK to run xdk/src/input_xdk.cpp and
+ * crash_xdk.cpp on a PC, for the tests in xdk/tests. Time only moves when the
+ * code sleeps.
  */
 #pragma once
 
@@ -67,3 +68,37 @@ int CloseHandle(HANDLE h);
 
 struct D3DDevice;    /* named by xdk.h, unused here */
 struct D3DTexture;
+
+/* ------------------------------------------------------------ crash_xdk.cpp */
+
+typedef int32_t LONG;
+typedef uint64_t ULONGLONG;
+
+#define STATUS_DATATYPE_MISALIGNMENT  0x80000002u
+#define STATUS_BREAKPOINT             0x80000003u
+#define STATUS_ACCESS_VIOLATION       0xC0000005u
+#define STATUS_ILLEGAL_INSTRUCTION    0xC000001Du
+#define STATUS_INTEGER_DIVIDE_BY_ZERO 0xC0000094u
+#define STATUS_PRIVILEGED_INSTRUCTION 0xC0000096u
+#define STATUS_STACK_OVERFLOW         0xC00000FDu
+#define EXCEPTION_CONTINUE_SEARCH     0
+
+#define PAGE_NOACCESS  0x01
+#define PAGE_READWRITE 0x04
+#define PAGE_GUARD     0x100
+
+typedef struct { DWORD ExceptionCode, NumberParameters; DWORD ExceptionInformation[15]; } EXCEPTION_RECORD;
+typedef struct { DWORD Iar, Lr; ULONGLONG Ctr, Gpr0, Gpr1, Gpr2, Gpr3_31[29]; } CONTEXT;
+struct _EXCEPTION_POINTERS { EXCEPTION_RECORD *ExceptionRecord; CONTEXT *ContextRecord; };
+
+DWORD GetCurrentThreadId(void);
+DWORD XQueryMemoryProtect(LPVOID address);
+void SetUnhandledExceptionFilter(LONG (*filter)(struct _EXCEPTION_POINTERS *));
+void _set_invalid_parameter_handler(void (*handler)(const wchar_t *, const wchar_t *, const wchar_t *, unsigned int,
+                                                    uintptr_t));
+
+static inline LONG InterlockedCompareExchange(volatile LONG *p, LONG value, LONG expected)
+{
+    __atomic_compare_exchange_n(p, &expected, value, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
+}

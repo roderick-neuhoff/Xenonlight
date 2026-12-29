@@ -22,6 +22,15 @@
  * (the self-test reports to the debug log). */
 void video_xdk_init(void);
 
+/* Writes a report to the log when the app crashes (crash_xdk.cpp). Lines of a
+ * fatal report start with CRASH_TAG; the next start looks for it. */
+#define CRASH_TAG "CRASH: "
+#define BUG_TAG   "BUG: "
+void crash_init(void);
+/* Adds text to the log even if the app is in a bad state: no C runtime, no
+ * size limit, no waiting for a lock that may never be released. */
+void log_crash(const char *text, int len);
+
 bool gfx_init(void);
 
 /* Exclusive use of the D3D device from the calling thread (UI or video). */

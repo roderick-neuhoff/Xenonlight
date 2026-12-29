@@ -39,7 +39,6 @@ int ptw32_processInitialize(void);
 #define FRAME_SLOTS      3
 #define DECODE_THREADS   4   /* xb_thread.c puts worker i on hardware thread i + 1 */
 #define SLICES_PER_FRAME 4
-#define STATS_INTERVAL_MS 2000
 
 #define CAPTURE_FILE     "capture.bin"
 #define CAPTURE_FRAMES   600                 /* 20 s at 30 FPS */
@@ -85,11 +84,6 @@ static D3DTexture *deblock_tex[2];
 static D3DTexture *lut_tex;
 
 static LARGE_INTEGER qpc_freq;
-
-/* Periodic stats in the debug log. */
-static DWORD stats_last_ms;
-static struct video_stats stats_last;
-static uint64_t decode_us_sum;
 
 /* Recording of the stream for the benchmark: "MLC1", width, height, count,
  * then per frame a 32-bit length and the H.264 access unit. */
@@ -255,11 +249,25 @@ static void selftest_log(const char *line)
     plat_log(line);
 }
 
+/* FFmpeg only gets to say why it's about to call abort(). Its other messages
+ * are mostly about frames damaged by lost packets, many per frame. */
+static void ffmpeg_log(void *ctx, int level, const char *fmt, va_list ap)
+{
+    char line[256] = "FFmpeg: ";
+    (void)ctx;
+
+    if (level > AV_LOG_FATAL)
+        return;
+    vsnprintf(line + 8, sizeof(line) - 8, fmt, ap);
+    line[sizeof(line) - 1] = '\0';
+    plat_log(line);
+}
+
 void video_xdk_init(void)
 {
     ptw32_processInitialize();
     avcodec_register(&ff_h264_decoder);
-    av_log_set_level(AV_LOG_QUIET);
+    av_log_set_callback(ffmpeg_log);
     InitializeCriticalSection(&mailbox_lock);
     InitializeCriticalSection(&overlay_lock);
     frame_event = CreateEvent(NULL, FALSE, FALSE, NULL);
@@ -452,24 +460,6 @@ static void publish(const AVFrame *f)
     SetEvent(frame_event);
 }
 
-static void log_stats(void)
-{
-    DWORD now = GetTickCount(), dt = now - stats_last_ms;
-    uint32_t decoded = stats.decoded - stats_last.decoded;
-
-    if (dt < STATS_INTERVAL_MS)
-        return;
-    vlog("stats: %.1f fps in, %.1f decoded, %.1f shown; decode %.2f ms avg; render %.2f ms; "
-         "dropped %u, errors %u\n",
-         (stats.received - stats_last.received) * 1000.0 / dt, decoded * 1000.0 / dt,
-         (stats.rendered - stats_last.rendered) * 1000.0 / dt,
-         decoded ? decode_us_sum / 1000.0 / decoded : 0.0, stats.avg_render_us / 1000.0,
-         stats.dropped - stats_last.dropped, stats.decode_errors - stats_last.decode_errors);
-    stats_last = stats;
-    stats_last_ms = now;
-    decode_us_sum = 0;
-}
-
 /* ---------------------------------------------------- recording */
 
 static void capture_start(void)
@@ -627,9 +617,6 @@ static int video_setup(int format, int width, int height, int fps, void *ctx, in
     stats.display_w = GFX_WIDTH;
     stats.display_h = GFX_HEIGHT;
     stats.renderer = RENDERER_GPU;
-    stats_last = stats;
-    stats_last_ms = GetTickCount();
-    decode_us_sum = 0;
     vid_w = width;
     vid_h = height;
     chroma_w = (width + 1) / 2;
@@ -756,21 +743,19 @@ static int video_submit(PDECODE_UNIT du)
     if (ret < 0) {
         if (stats.decode_errors++ < 5)
             vlog("video: decode error %d on frame %d\n", ret, du->frameNumber);
-        log_stats();
         return DR_NEED_IDR;
     }
     if (got) {
         if (stats.decoded == 0)
             vlog("video: first frame decoded (%u us)\n", (unsigned)dt);
         stats.decoded++;
+        stats.decode_us += (uint32_t)dt;
         stats.avg_decode_us = (stats.avg_decode_us * 15 + (uint32_t)dt) / 16;
-        decode_us_sum += dt;
         if (dec_frame->format == AV_PIX_FMT_YUV420P || dec_frame->format == AV_PIX_FMT_YUVJ420P)
             publish(dec_frame);
         else
             stats.decode_errors++;
     }
-    log_stats();
     return DR_OK;
 }
 

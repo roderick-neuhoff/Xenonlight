@@ -389,6 +389,11 @@ void ui_draw_main(const struct ui_host *host, const struct ui_menu_item *items, 
                   const char *console_ip, uint32_t t_ms)
 {
     static const struct hint hints[] = { { "A", "Select" }, { "Y", "Refresh" } };
+    static const char tip[] = "Hold Back + Start + LB + RB while streaming to return here."
+#ifdef _XBOX
+                              " Back + Start is the PC's Guide button."
+#endif
+                              ;
     char ip_label[64];
     float x = 64, y = 112, cw = 600, ch = 64, gap = 10;
     float px = 700, pw = W - 64 - px;
@@ -442,15 +447,9 @@ void ui_draw_main(const struct ui_host *host, const struct ui_menu_item *items, 
     }
 
     /* Tip. */
-    rrect(px, y + 320, pw, 84, 16, WITH_ALPHA(C_CARD, 150));
+    rrect(px, y + 320, pw, 64 + 20 * wrapped_lines(FONT_REGULAR, 15, pw - 48, tip), 16, WITH_ALPHA(C_CARD, 150));
     text(FONT_BOLD, 15, px + 24, y + 350, C_TEXT_DIM, "TIP");
-    wrapped(FONT_REGULAR, 15, px + 24, y + 374, pw - 48, 20, C_TEXT_DIM,
-#ifdef _XBOX
-            "Hold Back + Start + LB + RB while streaming to return here. "
-            "Back + Start is the PC's Guide button.");
-#else
-            "Hold Back + Start + LB + RB while streaming to return here.");
-#endif
+    wrapped(FONT_REGULAR, 15, px + 24, y + 374, pw - 48, 20, C_TEXT_DIM, tip);
 
     snprintf(ip_label, sizeof(ip_label), "Console %s", console_ip ? console_ip : "");
     footer(hints, 2, ip_label);

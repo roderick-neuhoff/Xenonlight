@@ -534,18 +534,50 @@ static void draw_connecting(void *ctx, uint32_t t)
     ui_draw_busy((const char *)ctx, stage_text, t);
 }
 
+/* What went wrong and what to do about it. */
+static const char *termination_text(int err)
+{
+    static char other[120];
+
+    switch (err) {
+    case ML_ERROR_NO_VIDEO_TRAFFIC:
+        return "No video arrived from the PC. Its firewall may be blocking UDP port 47998: allow Sunshine through "
+               "the firewall, then try again.";
+    case ML_ERROR_NO_VIDEO_FRAME:
+        return "Too much of the video got lost on the way to show a picture. Lower the bitrate in the settings, or "
+               "connect the console with a network cable.";
+    case ML_ERROR_UNEXPECTED_EARLY_TERMINATION:
+    case ML_ERROR_PROTECTED_CONTENT:
+        return "The PC couldn't capture its screen. Check that its monitor is on and that no copy-protected video is "
+               "open, or restart the PC.";
+    case ML_ERROR_FRAME_CONVERSION:
+        return "The PC couldn't encode its picture. Turn off HDR on the PC, or choose another resolution in the "
+               "settings.";
+    default:
+        snprintf(other, sizeof(other), "The connection to the PC was lost (error %d). Check that the PC is on and that "
+                 "the network works.", err);
+        return other;
+    }
+}
+
 static void show_stream_stats(void)
 {
     struct video_stats vs;
     struct ui_stat st[6];
-    char title[64];
+    const char *title = "Stream ended", *note = "The app keeps running on the PC. Use \"Quit running app\" to close it.";
     int n = 0;
 
     video_get_stats(&vs);
-    if (connection_terminated && termination_error != ML_ERROR_GRACEFUL_TERMINATION)
-        snprintf(title, sizeof(title), "Connection lost (error %d)", termination_error);
-    else
-        snprintf(title, sizeof(title), "Stream ended");
+    if (connection_terminated && termination_error == ML_ERROR_GRACEFUL_TERMINATION) {
+        note = "The app was closed on the PC.";
+    } else if (connection_terminated) {
+        title = "Connection lost";
+        note = termination_text(termination_error);
+        if (vs.decoded == 0) {   /* never got a picture: the numbers are all zero */
+            message(ICON_ERROR, "The stream didn't start", note);
+            return;
+        }
+    }
 
     st[n].label = "Frames received / decoded / shown";
     snprintf(st[n++].value, 64, "%u / %u / %u", vs.received, vs.decoded, vs.rendered);
@@ -561,7 +593,7 @@ static void show_stream_stats(void)
     st[n].label = "Frame budget";
     snprintf(st[n++].value, 64, "%.1f ms", 1000.0 / cfg.fps);
 
-    ui_draw_stats(title, st, n, "The app keeps running on the PC. Use \"Quit running app\" to close it.");
+    ui_draw_stats(title, st, n, note);
     ui_present();
     while (!(wait_button() & (A_FLAG | B_FLAG)))
         ;
@@ -888,6 +920,12 @@ static void draw_apps(int sel)
     ui_present();
 }
 
+static void start_art_loader(plat_thread **loader)
+{
+    art_cancel = false;
+    *loader = plat_thread_start(art_loader, NULL);
+}
+
 static void stop_art_loader(plat_thread **loader)
 {
     if (*loader) {
@@ -895,6 +933,23 @@ static void stop_art_loader(plat_thread **loader)
         plat_thread_join(*loader);
         *loader = NULL;
     }
+}
+
+static void *quit_task(void *arg)
+{
+    bool *ok = (bool *)arg;
+    *ok = gs_quit(&server);
+    return NULL;
+}
+
+/* Closes the app that's running on the PC. */
+static void quit_running_app(void)
+{
+    bool ok = false;
+
+    run_busy("Quitting the app", NULL, quit_task, &ok);
+    if (!ok)
+        message(ICON_ERROR, "Couldn't quit the app", gs_error());
 }
 
 static void app_menu(void)
@@ -917,9 +972,8 @@ static void app_menu(void)
     if (sel >= app_count)
         sel = 0;
 
-    art_cancel = false;
     art_version = 0;
-    loader = plat_thread_start(art_loader, NULL);
+    start_art_loader(&loader);
     seen_version = -1;
 
     for (;;) {
@@ -944,10 +998,8 @@ static void app_menu(void)
             break;
         if ((b & X_FLAG) && app_count > 0 && server.current_game == apps[sel].id) {
             stop_art_loader(&loader);
-            if (gs_quit(&server))
-                server.current_game = 0;
-            else
-                message(ICON_ERROR, "Couldn't quit the app", gs_error());
+            quit_running_app();
+            start_art_loader(&loader);
         } else if ((b & A_FLAG) && app_count > 0) {
             if (server.current_game && server.current_game != apps[sel].id) {
                 char m[200];
@@ -957,7 +1009,10 @@ static void app_menu(void)
             } else {
                 stop_art_loader(&loader);
                 stream(apps[sel].id, apps[sel].name);
-                refresh_task(NULL);   /* the host's running app may have changed */
+                refresh_server();   /* the host's running app may have changed */
+                if (!server_ok || !server.paired)
+                    break;          /* the main menu says what's wrong */
+                start_art_loader(&loader);
             }
         }
         seen_version = -1;   /* redraw after any input */
@@ -966,13 +1021,6 @@ static void app_menu(void)
 }
 
 /* ------------------------------------------------------------ main menu */
-
-static void *quit_task(void *arg)
-{
-    bool *ok = (bool *)arg;
-    *ok = gs_quit(&server);
-    return NULL;
-}
 
 static void *unpair_task(void *arg)
 {
@@ -1226,14 +1274,10 @@ static void main_menu(void)
         case 3:
             settings_menu();
             break;
-        case 4: {
-            bool ok = false;
-            run_busy("Quitting the app", NULL, quit_task, &ok);
-            if (!ok)
-                message(ICON_ERROR, "Couldn't quit the app", gs_error());
+        case 4:
+            quit_running_app();
             refresh_server();
             break;
-        }
         case 5:
             if (can_wake)
                 wake_host();
